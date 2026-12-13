@@ -18,6 +18,7 @@
 - Day 15: Scala
 - Day 16: Julia
 - Day 17: Ruby
+- Day 18: OCaml
 
 ## 2022
 - Day 1: PL\pgSQL
@@ -26,11 +27,16 @@
 - Day 4: Haskell
 - Day 5: Bash
 - Day 6: C
-- Day 7 - 14: Typescript
+- Day 7 - 15: Typescript
 
 ## 2023
-- Day 1 - 18: Ruby
+- Day 1 - 20: Ruby
 
 ## 2024
 - Day 1 - 10: Typescript
 
+## 2025
+- Day 1 - 7: Ruby (day 7 part 1 only)
+
+## 2026
+- Day 1 - 5: Rust

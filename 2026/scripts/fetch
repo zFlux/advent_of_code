@@ -1,0 +1,299 @@
+#!/usr/bin/env python3
+"""Download Advent of Code 2026 inputs, puzzle text and example inputs.
+
+  scripts/fetch           every unlocked day: downloads any input, puzzle or example that's missing
+  scripts/fetch 3 7       just those days; puzzle text is always downloaded again
+                          (do this after solving part 1 to get part 2's text)
+  scripts/fetch --check   only test the session cookie
+
+Files written (all gitignored):
+  inputs/dayNN.txt          your puzzle input (downloaded once, never overwritten)
+  inputs/dayNN.sample.txt   best guess at the example input (check it, never overwritten)
+  puzzles/dayNN.md          the puzzle text, plus answers you've already submitted
+
+Settings:
+  AOC_SESSION   the session cookie (or save it in ~/.config/aoc/session)
+  AOC_CONTACT   optional contact info added to the User-Agent header, as the site requests
+
+Uses only the Python standard library.
+"""
+
+import argparse
+import datetime as dt
+import os
+import re
+import sys
+import time
+import urllib.error
+import urllib.request
+from html.parser import HTMLParser
+from pathlib import Path
+
+YEAR = 2026
+DAYS = 12
+BASE = "https://adventofcode.com"
+TOOL = "github.com/zFlux/advent_of_code scripts/fetch"
+ROOT = Path(__file__).resolve().parent.parent
+INPUTS = ROOT / "inputs"
+PUZZLES = ROOT / "puzzles"
+SESSION_FILE = Path.home() / ".config" / "aoc" / "session"
+MIN_SECONDS_BETWEEN_REQUESTS = 1.0
+
+COOKIE_HELP = f"""
+How to get a new session cookie:
+  1. Log in at {BASE} in your browser.
+  2. Open the developer tools: Application (Chrome) or Storage (Firefox/Safari) -> Cookies
+     -> {BASE}, and copy the value of the cookie named "session".
+  3. Save it:   mkdir -p ~/.config/aoc && pbpaste > {SESSION_FILE} && chmod 600 {SESSION_FILE}
+     (or set the AOC_SESSION environment variable instead)
+  4. Run scripts/fetch --check
+
+The cookie lasts a long time but stops working if you log out of the site.
+"""
+
+
+class CookieError(Exception):
+    pass
+
+
+class NotFound(Exception):
+    pass
+
+
+def user_agent() -> str:
+    contact = os.environ.get("AOC_CONTACT", "").strip()
+    return f"{TOOL} ({contact})" if contact else TOOL
+
+
+def read_session() -> str:
+    value = os.environ.get("AOC_SESSION", "")
+    if not value and SESSION_FILE.exists():
+        value = SESSION_FILE.read_text()
+    value = value.strip().removeprefix("session=")
+    if not value:
+        raise CookieError("No session cookie found.")
+    return value
+
+
+_last_request = 0.0
+
+
+def get(path: str, session: str) -> str:
+    global _last_request
+    wait = MIN_SECONDS_BETWEEN_REQUESTS - (time.monotonic() - _last_request)
+    if wait > 0:
+        time.sleep(wait)
+    request = urllib.request.Request(
+        BASE + path, headers={"Cookie": f"session={session}", "User-Agent": user_agent()}
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:
+            return response.read().decode()
+    except urllib.error.HTTPError as e:
+        body = e.read().decode(errors="replace")
+        if e.code == 404:
+            raise NotFound(path) from None
+        if e.code in (400, 401, 403, 500):
+            raise CookieError(f"The site rejected the request for {path} (HTTP {e.code}): "
+                              f"{body.strip()[:200]}") from None
+        raise
+    finally:
+        _last_request = time.monotonic()
+
+
+def check_logged_in(session: str) -> None:
+    page = get(f"/{YEAR}", session)
+    if 'class="user"' not in page:
+        raise CookieError("The session cookie was sent, but the site doesn't recognize it "
+                          "(expired, or you logged out).")
+
+
+def unlocked(day: int) -> bool:
+    # Puzzles unlock at midnight US Eastern time (05:00 UTC).
+    return dt.datetime.now(dt.timezone.utc) >= dt.datetime(YEAR, 12, day, 5, tzinfo=dt.timezone.utc)
+
+
+class PuzzlePage(HTMLParser):
+    """Turns a puzzle page into Markdown and picks out the most likely example input."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.md: list[str] = []
+        self.articles = 0
+        self.in_article = False
+        self.in_pre = False
+        self.in_code = False
+        self.pre_text: list[str] = []
+        self.paragraph: list[str] = []
+        self.last_paragraph = ""
+        self.in_paragraph = False
+        self.answer_paragraph = False
+        self.answer_start = 0
+        self.links: list[str] = []
+        self.examples: list[tuple[str, str]] = []  # (paragraph before it, example text)
+
+    def out(self, text: str) -> None:
+        if self.in_article or self.answer_paragraph:
+            self.md.append(text)
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        if tag == "article" and "day-desc" in (attrs.get("class") or ""):
+            self.in_article = True
+            self.articles += 1
+            return
+        if tag == "p" and not self.in_article:
+            self.answer_paragraph = True  # possibly "Your puzzle answer was ..."; checked at </p>
+            self.answer_start = len(self.md)
+            return
+        if not (self.in_article or self.answer_paragraph):
+            return
+        if tag == "pre":
+            self.in_pre = True
+            self.pre_text = []
+        elif self.in_pre:
+            return
+        elif tag == "h2":
+            self.out("\n# " if self.articles == 1 else "\n## ")
+        elif tag == "p":
+            self.in_paragraph = True
+            self.paragraph = []
+        elif tag == "code":
+            self.in_code = True
+            self.out("`")
+        elif tag == "em" and not self.in_code:
+            self.out("**")
+        elif tag == "li":
+            self.out("- ")
+        elif tag == "a":
+            href = attrs.get("href") or ""
+            self.links.append(href if "://" in href else BASE + href if href.startswith("/") else href)
+            self.out("[")
+        elif tag == "br":
+            self.out("\n")
+
+    def handle_endtag(self, tag):
+        if tag == "article" and self.in_article:
+            self.in_article = False
+            self.md.append("\n")
+            return
+        if tag == "p" and self.answer_paragraph and not self.in_article:
+            self.answer_paragraph = False
+            text = "".join(self.md[self.answer_start:])
+            del self.md[self.answer_start:]
+            if "Your puzzle answer was" in text:
+                self.md.append(f"> {text.strip()}\n\n")
+            return
+        if not (self.in_article or self.answer_paragraph):
+            return
+        if tag == "pre":
+            self.in_pre = False
+            text = "".join(self.pre_text)
+            self.out("```\n" + text.rstrip("\n") + "\n```\n\n")
+            if self.articles == 1:
+                self.examples.append((self.last_paragraph, text))
+        elif self.in_pre:
+            return
+        elif tag == "h2":
+            self.out("\n\n")
+        elif tag == "p":
+            self.in_paragraph = False
+            self.last_paragraph = "".join(self.paragraph)
+            self.out("\n\n")
+        elif tag == "code":
+            self.in_code = False
+            self.out("`")
+        elif tag == "em" and not self.in_code:
+            self.out("**")
+        elif tag in ("li", "ul"):
+            self.out("\n")
+        elif tag == "a" and self.links:
+            self.out(f"]({self.links.pop()})")
+
+    def handle_data(self, data):
+        if self.in_pre:
+            self.pre_text.append(data)
+            return
+        if self.in_paragraph:
+            self.paragraph.append(data)
+        self.out(data)
+
+    def markdown(self) -> str:
+        text = re.sub(r"\n{3,}", "\n\n", "".join(self.md)).strip() + "\n"
+        return text.replace("# --- ", "# ").replace(" ---\n", "\n")
+
+    def sample(self) -> str | None:
+        for before, text in self.examples:
+            if "example" in before.lower():
+                return text
+        return self.examples[0][1] if self.examples else None
+
+
+def fetch_day(day: int, session: str, refresh_puzzle: bool) -> None:
+    nn = f"{day:02}"
+    puzzle_path = PUZZLES / f"day{nn}.md"
+    sample_path = INPUTS / f"day{nn}.sample.txt"
+    input_path = INPUTS / f"day{nn}.txt"
+    notes = []
+
+    if refresh_puzzle or not puzzle_path.exists() or not sample_path.exists():
+        page = PuzzlePage()
+        page.feed(get(f"/{YEAR}/day/{day}", session))
+        if page.articles == 0:
+            raise RuntimeError(f"day {day}: no puzzle text found on the page")
+        puzzle_path.write_text(page.markdown())
+        notes.append("puzzle (parts 1 and 2)" if page.articles >= 2 else "puzzle (part 1 only)")
+        sample = page.sample()
+        if sample and not sample_path.exists():
+            sample_path.write_text(sample if sample.endswith("\n") else sample + "\n")
+            notes.append("example (check it)")
+    else:
+        notes.append("puzzle already saved")
+
+    if input_path.exists():
+        notes.append("input already saved")
+    else:
+        body = get(f"/{YEAR}/day/{day}/input", session)
+        if body.lstrip().startswith("<"):
+            raise CookieError("Got a web page instead of a puzzle input.")
+        input_path.write_text(body)
+        notes.append("input")
+
+    print(f"day {day:2}: " + ", ".join(notes))
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("days", nargs="*", type=int, metavar="DAY")
+    parser.add_argument("--check", action="store_true", help="only test the session cookie")
+    args = parser.parse_args()
+
+    bad = [d for d in args.days if not 1 <= d <= DAYS]
+    if bad:
+        parser.error(f"days must be 1-{DAYS}, got {bad}")
+
+    INPUTS.mkdir(exist_ok=True)
+    PUZZLES.mkdir(exist_ok=True)
+
+    try:
+        session = read_session()
+        check_logged_in(session)
+        if args.check:
+            print("Session cookie works.")
+            return 0
+        for day in args.days or range(1, DAYS + 1):
+            if not unlocked(day):
+                print(f"day {day:2}: not unlocked yet")
+                continue
+            try:
+                fetch_day(day, session, refresh_puzzle=bool(args.days))
+            except NotFound:
+                print(f"day {day:2}: not found on the site")
+    except CookieError as e:
+        print(f"{e}\n{COOKIE_HELP}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

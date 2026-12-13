@@ -1,0 +1,5 @@
+# Puzzle inputs and text belong to Advent of Code; keep them local.
+/inputs/
+/puzzles/
+/target/
+__pycache__/
