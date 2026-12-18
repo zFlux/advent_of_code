@@ -39,4 +39,4 @@
 - Day 1 - 7: Ruby (day 7 part 1 only)
 
 ## 2026
-- Day 1 - 5: Rust
+- Day 1 - 12: Rust
